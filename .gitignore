@@ -1,0 +1,34 @@
+# Local private documentation & data
+Reference_myself/
+data/
+private/
+output/
+*.sqlite3
+*.sqlite3-*
+
+# Secrets, keys, tokens, env
+*.pem
+*.key
+*token*.txt
+*secret*.txt
+.env
+.env.*
+
+# Rust build artifacts
+server/target/
+
+# ESP-IDF / firmware build artifacts
+firmware/build/
+firmware/managed_components/
+firmware/main/server_public_key.h
+sdkconfig
+sdkconfig.old
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
+
+# Local test suites (kept locally, excluded from Git)
+server/tests/
+firmware/host_tests/

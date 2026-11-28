@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>博博的相框 PRO 管理平台</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>博博的相框 PRO 管理平台</h1>
+      <span class="badge">服务端高权限</span>
+    </div>
+    <div id="auth-controls" class="auth-controls" hidden>
+      <button id="btn-server-key" class="quiet" type="button">服务器公钥</button>
+      <button id="btn-refresh-weather" class="quiet" type="button">刷新天气池</button>
+      <button id="btn-logout" class="quiet" type="button">退出</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="login-card" class="card login-card">
+      <h2>登录博博的相框 PRO 管理平台</h2>
+      <p class="hint">请输入服务器数据目录中 <code>admin-token.txt</code> 的访问凭证。该管理台权限高于相框本机热点管理端。</p>
+      <form id="login-form" class="inline-form">
+        <input id="admin-token-input" type="password" placeholder="粘贴 admin-token" required autocomplete="off">
+        <button type="submit">进入控制台</button>
+      </form>
+      <p id="login-error" class="error" role="status"></p>
+    </section>
+
+    <div id="dashboard" hidden>
+      <section class="card">
+        <div class="section-head">
+          <h2>已接入相框 (<span id="device-count">0</span>)</h2>
+          <button id="btn-open-register" type="button">+ 注册新相框</button>
+        </div>
+        <div id="devices-grid" class="devices-grid"></div>
+      </section>
+
+      <section id="device-detail-card" class="card" hidden>
+        <div class="section-head">
+          <h2>设备管理与远程覆写：<span id="detail-device-title"></span></h2>
+          <div class="btn-row">
+            <button id="btn-preview-refresh" class="quiet" type="button">刷新预览图</button>
+            <button id="btn-delete-device" class="danger" type="button">删除设备</button>
+          </div>
+        </div>
+        <div class="split-panel">
+          <div class="preview-box">
+            <img id="device-preview-img" alt="800x480 画面预览">
+            <div class="meta-bar" id="device-telemetry-summary"></div>
+            <div class="telemetry-panel">
+              <div class="telemetry-head">最近电量与室内环境趋势</div>
+              <div id="telemetry-chart" class="telemetry-chart"></div>
+              <ul id="sync-logs-list" class="sync-logs-list"></ul>
+            </div>
+          </div>
+          <form id="device-config-form" class="config-form">
+            <div class="form-grid">
+              <label>设备名称
+                <input id="cfg-name" type="text" required>
+              </label>
+              <label>启用状态
+                <select id="cfg-enabled">
+                  <option value="true">已启用（允许同步）</option>
+                  <option value="false">已吊销（拒绝同步）</option>
+                </select>
+              </label>
+              <label>显示模式
+                <select id="cfg-mode">
+                  <option value="calendar">日历 + 天气 + 照片</option>
+                  <option value="photo">全屏照片模式</option>
+                </select>
+              </label>
+              <label>订阅相册（每日轮播源）
+                <select id="cfg-album"></select>
+              </label>
+              <label>时区
+                <input id="cfg-timezone" type="text" value="Asia/Shanghai" required>
+              </label>
+              <label>天气城市（只需城市名，自动解析坐标）
+                <input id="cfg-city" type="text" list="city-suggestions" required placeholder="例如：杭州">
+              </label>
+              <label>预报天数 (1-5)
+                <input id="cfg-forecast-days" type="number" min="1" max="5" value="4" required>
+              </label>
+              <label>屏幕方向
+                <select id="cfg-rotation">
+                  <option value="0">0° 标准</option>
+                  <option value="180">180° 倒置</option>
+                </select>
+              </label>
+              <label>唤醒时刻表（逗号分隔 HH:MM）
+                <input id="cfg-schedule" type="text" value="00:05,07:30,12:30,18:30">
+              </label>
+              <label>低电阈值 (%) / 充电间隔 (秒)
+                <div class="two-col">
+                  <input id="cfg-low-bat" type="number" min="1" max="50" value="15">
+                  <input id="cfg-charge-secs" type="number" min="30" max="86400" value="300">
+                </div>
+              </label>
+              <label>夜间免打扰时段（起/止小时）
+                <div class="two-col">
+                  <input id="cfg-quiet-start" type="number" min="0" max="23" value="23">
+                  <input id="cfg-quiet-end" type="number" min="0" max="23" value="7">
+                </div>
+              </label>
+              <label>SHTC3 温度校准偏移 (°C)
+                <input id="cfg-temp-offset" type="number" step="0.1" min="-20" max="20" value="-4.0">
+              </label>
+              <label>远程重置本机家庭共享码（留空不变）
+                <input id="cfg-shared-code" type="text" placeholder="输入新共享码以覆写">
+              </label>
+              <label>画面状态图标
+                <div class="checks">
+                  <label class="chk"><input id="cfg-show-indoor" type="checkbox" checked> 室内温湿度</label>
+                  <label class="chk"><input id="cfg-show-battery" type="checkbox" checked> 电量图标</label>
+                </div>
+              </label>
+              <label>本机 SoftAP 权限锁定
+                <div class="checks">
+                  <label class="chk"><input id="cfg-allow-local-photo" type="checkbox" checked> 允许本地传图</label>
+                  <label class="chk"><input id="cfg-lock-server" type="checkbox" checked> 锁定服务器地址</label>
+                </div>
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="submit">保存并递增远程覆写版本</button>
+              <button id="btn-clear-pinned-photo" class="quiet" type="button">恢复每日相册自动轮播</button>
+            </div>
+            <p id="cfg-status" class="status-msg" role="status"></p>
+          </form>
+        </div>
+      </section>
+
+      <div class="two-pane">
+        <section class="card">
+          <div class="section-head">
+            <div class="title-group">
+              <h2>云端相册与定向下发</h2>
+              <span id="storage-badge" class="storage-badge">本地存储</span>
+            </div>
+            <div class="btn-row">
+              <select id="album-filter"></select>
+              <button id="btn-album-links" class="quiet" type="button">下发相册链接</button>
+              <button id="btn-new-album" class="quiet" type="button">+ 新相册</button>
+            </div>
+          </div>
+          <form id="photo-upload-form" class="upload-form">
+            <input id="photo-file" type="file" accept="image/*" required>
+            <input id="photo-name" type="text" placeholder="照片名称（可选）">
+            <select id="upload-album"></select>
+            <button type="submit">上传到相册</button>
+          </form>
+          <p id="upload-status" class="status-msg" role="status"></p>
+          <div id="photos-grid" class="photos-grid"></div>
+        </section>
+
+        <section class="card">
+          <h2>待办事项与重要日期</h2>
+          <form id="task-form" class="inline-form">
+            <input id="task-title" type="text" maxlength="60" placeholder="新增待办（最长 60 字）" required>
+            <select id="task-scope">
+              <option value="">全部设备共享</option>
+            </select>
+            <button type="submit">添加待办</button>
+          </form>
+          <ul id="tasks-list" class="item-list"></ul>
+
+          <hr>
+          <form id="event-form" class="event-form">
+            <input id="ev-title" type="text" placeholder="重要日期（如：妈妈生日）" required>
+            <select id="ev-kind">
+              <option value="birthday">生日</option>
+              <option value="anniversary">纪念日</option>
+              <option value="homecoming">回家日期</option>
+            </select>
+            <select id="ev-cal">
+              <option value="solar">阳历</option>
+              <option value="lunar">农历</option>
+            </select>
+            <input id="ev-year" type="number" placeholder="年（每年可空）">
+            <input id="ev-month" type="number" min="1" max="12" placeholder="月" required>
+            <input id="ev-day" type="number" min="1" max="31" placeholder="日" required>
+            <label class="chk"><input id="ev-yearly" type="checkbox" checked> 每年重复</label>
+            <select id="ev-scope">
+              <option value="">全部设备共享</option>
+            </select>
+            <button type="submit">添加日期</button>
+          </form>
+          <ul id="events-list" class="item-list"></ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="register-dialog">
+    <form id="register-form" class="dialog-form">
+      <h3>注册新相框（绑定 P-256 公钥）</h3>
+      <label>从设备本机配网页面粘贴配对 JSON（可选，自动填充下方 ID 与公钥）
+        <textarea id="reg-pairing-json" rows="2" placeholder='{"device_id":"...","sign_pubkey_hex":"04...","kx_pubkey_hex":"04..."}'></textarea>
+      </label>
+      <label>设备 ID（字母/数字/-/_）
+        <input id="reg-id" type="text" required placeholder="例如：frame-livingroom">
+      </label>
+      <label>设备名称
+        <input id="reg-name" type="text" required placeholder="例如：客厅相框">
+      </label>
+      <label>设备签名公钥 Hex（130 位，04 开头）
+        <textarea id="reg-sign-pk" rows="2" required placeholder="04..."></textarea>
+      </label>
+      <label>设备 ECDH 密钥交换公钥 Hex（130 位，04 开头）
+        <textarea id="reg-kx-pk" rows="2" required placeholder="04..."></textarea>
+      </label>
+      <div class="two-col">
+        <label>天气城市（自动解析坐标）
+          <input id="reg-city" type="text" list="city-suggestions" value="杭州" required placeholder="例如：杭州">
+        </label>
+        <label>预报天数
+          <input id="reg-days" type="number" min="1" max="5" value="4" required>
+        </label>
+      </div>
+      <label>本机 SoftAP 家庭共享码（留空则自动生成）
+        <input id="reg-shared-code" type="text" placeholder="可选，建议 6-12 位">
+      </label>
+      <p id="reg-error" class="error" role="status"></p>
+      <div class="btn-row">
+        <button id="btn-cancel-register" class="quiet" type="button">取消</button>
+        <button type="submit">注册设备</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="server-key-dialog">
+    <div class="dialog-form">
+      <h3>服务器 P-256 主签名公钥</h3>
+      <p class="hint">请将下方公钥编译内置进 ESP32-S3 固件，设备端仅认此公钥签发的画面帧与配置包。</p>
+      <label>C 头文件片段 (server_public_key.h)
+        <textarea id="server-c-header" rows="8" readonly></textarea>
+      </label>
+      <label>65 字节未压缩 Hex
+        <input id="server-hex-pk" type="text" readonly>
+      </label>
+      <div class="btn-row">
+        <button id="btn-close-server-key" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="signed-links-dialog">
+    <div class="dialog-form">
+      <h3 id="signed-links-title">有效期下载链接（用于下发本地相册）</h3>
+      <p id="signed-links-hint" class="hint"></p>
+      <div id="signed-links-list" class="signed-links-list"></div>
+      <label>JSON 清单（可直接复制给同步端或本地相册工具）
+        <textarea id="signed-links-json" rows="6" readonly></textarea>
+      </label>
+      <div class="btn-row">
+        <button id="btn-copy-links" type="button">复制链接清单</button>
+        <button id="btn-close-links" class="quiet" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <datalist id="city-suggestions">
+    <option value="北京">
+    <option value="上海">
+    <option value="广州">
+    <option value="深圳">
+    <option value="杭州">
+    <option value="南京">
+    <option value="苏州">
+    <option value="成都">
+    <option value="重庆">
+    <option value="武汉">
+    <option value="西安">
+    <option value="天津">
+    <option value="长沙">
+    <option value="郑州">
+    <option value="青岛">
+    <option value="大连">
+    <option value="宁波">
+    <option value="厦门">
+    <option value="福州">
+    <option value="济南">
+    <option value="合肥">
+    <option value="昆明">
+    <option value="哈尔滨">
+    <option value="沈阳">
+    <option value="香港">
+    <option value="台北">
+    <option value="东京">
+    <option value="新加坡">
+    <option value="伦敦">
+    <option value="纽约">
+  </datalist>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
