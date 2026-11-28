@@ -11,14 +11,15 @@ use p256::ecdsa::SigningKey;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::SecretKey;
 use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use esp32_photo_server::api::{build_router, AppState, DEFAULT_PLATFORM_NAME};
 use esp32_photo_server::crypto::{
-    hash_shared_code, parse_verifying_key_hex, seal_envelope, verify_device_request,
-    EnvelopePayloadType, ServerKeys,
+    hash_shared_code, parse_verifying_key_hex, seal_envelope, sign_ota_manifest,
+    verify_device_request, EnvelopePayloadType, ServerKeys,
 };
 use esp32_photo_server::db::{Database, DeviceRecord, DeviceTelemetry, LocalAdminPolicy};
 use esp32_photo_server::palette::encode_palette4;
@@ -137,6 +138,7 @@ fn sample_device_and_weather(mode: String) -> (DeviceRecord, WeatherView) {
             reported_at: now.to_rfc3339(),
         }),
         current_frame_sha256: None,
+        target_fw_version: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -369,6 +371,15 @@ async fn main() -> Result<()> {
                 fs::write(out_dir.join("expected_frame.bin"), &palette4_bytes)?;
                 fs::write(out_dir.join("config.epf1"), &cfg_env)?;
                 fs::write(out_dir.join("expected_config.json"), &cfg_bytes)?;
+                let ota_version = "0.3.0";
+                let ota_size_bytes = 1_096_800u64;
+                let ota_sha256_hex = hex::encode(Sha256::digest(b"esp32-photo-ota-interop-payload"));
+                let ota_signature_hex = sign_ota_manifest(
+                    server.signing_key(),
+                    ota_version,
+                    ota_size_bytes,
+                    &ota_sha256_hex,
+                );
                 let fixture = serde_json::json!({
                     "device_id": device_id,
                     "server_sign_pub_hex": server.public_key_hex(),
@@ -378,6 +389,10 @@ async fn main() -> Result<()> {
                     "expected_shared_code": shared_code,
                     "frame_seq": frame_seq,
                     "config_seq": cfg_seq,
+                    "ota_version": ota_version,
+                    "ota_size_bytes": ota_size_bytes.to_string(),
+                    "ota_sha256_hex": ota_sha256_hex,
+                    "ota_signature_hex": ota_signature_hex,
                 });
                 fs::write(out_dir.join("fixture.json"), serde_json::to_string_pretty(&fixture)?)?;
                 println!("Generated interop fixtures in {}", out_dir.display());

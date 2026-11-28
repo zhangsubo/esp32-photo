@@ -18,6 +18,7 @@
   - 脱离原厂语音/SSE 常连框架，采用 **服务端计算休眠时长 + 单次唤醒 1-RTT 同步 + 关 Wi-Fi 刷屏 + Deep Sleep**。
   - 适配 Rev2.0 `SPI3` 六色屏、`AXP2101` PMIC、`SHTC3` 温湿度传感器与 `RTC GPIO`（`BOOT`/`KEY`）唤醒。
   - 内置 `SoftAP` 本机管理端（`192.168.4.1`，`PBKDF2-HMAC-SHA256` 家庭共享码保护），支持远程参数高权限覆写与地址锁定。
+  - **签名 A/B 远程 OTA 与自动回滚**：在 Web 控制台上传新固件 `.bin` 后服务端自动使用 P-256 私钥签发清单，设备唤醒时前置验签、流式写入备用 OTA 分区并校验 SHA-256；开启 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`，新固件首次连通服务端同步后确认有效，否则由 Bootloader 自动回滚。
 
 ---
 

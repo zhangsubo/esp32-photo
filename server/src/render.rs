@@ -927,6 +927,7 @@ mod tests {
                 reported_at: Utc::now().to_rfc3339(),
             }),
             current_frame_sha256: None,
+            target_fw_version: None,
             created_at: String::new(),
             updated_at: String::new(),
         };

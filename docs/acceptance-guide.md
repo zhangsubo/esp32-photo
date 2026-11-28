@@ -41,6 +41,7 @@ bash scripts/verify_all.sh
    - **单机远程覆写**：独立设置天气城市名（支持纯城市名自动地理编码，无需手填经纬度）、预报天数（1~5）、订阅相册、显示模式、休眠时刻表、免打扰时段、SHTC3 校准偏移、远程重置本机共享码以及权限锁定开关；保存后 `config_revision` 递增。
    - **相册管理与裁剪焦点**：可新建相册、上传图片、切换构图焦点（偏上人像 / 居中 / 偏下）、点击「下发相框」后刷新 800×480 预览图实时生效。
    - **遥测看板**：设备连接同步后展示电量 % 曲线与 SHTC3 室内温湿度变化曲线及同步日志。
+   - **固件远程升级 (OTA)**：支持上传 ESP-IDF 编译生成的 `esp32_photo_frame.bin`（自动校验 `0xE9` 镜像魔数与 3 MB 槽位上限并生成 P-256 签名），支持按单机在设备配置中指定目标版本或一键推送至全部设备。
 
 ---
 
@@ -57,7 +58,7 @@ bash scripts/verify_all.sh
     -v /opt/esp32-photo/data:/data \
     esp32-photo-server:latest
   ```
-  1Panel 网站配置反向代理至 `http://127.0.0.1:8765`，开启 Let's Encrypt HTTPS 并配置 `client_max_body_size 25m;`。确认公网 `https://你的域名/healthz` 返回 `{"status":"ok","server_time":...}`。
+  1Panel 网站配置反向代理至 `http://127.0.0.1:8765`，开启 Let's Encrypt HTTPS 并配置 `client_max_body_size 25m;`、`proxy_buffering off;` 与 `proxy_read_timeout 180s;`（保障 OTA 固件流式下载不超时）。确认公网 `https://你的域名/healthz` 返回 `{"status":"ok","server_time":...}`。
 
 ---
 
@@ -98,6 +99,9 @@ idf.py -C firmware -p "$PORT" flash monitor
 3. **权限覆盖与锁定验证**：
    - 长按开发板 `KEY`（GPIO4）约 1.5 秒唤醒进入 SoftAP，用**旧初始码 `000000`** 应被拒绝，必须使用**服务端远程重置的新共享码**才能进入。
    - 进入后尝试修改服务器地址，应返回 `403` 并提示「服务端已锁定服务器地址」。
-4. **电池低功耗实测复核**：
+4. **签名 A/B 远程 OTA 与回滚验证**：
+   - 在已刷入 `v0.3.0+`（含启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` 的 Bootloader）的设备上，在 Web 控制台「固件远程升级 (OTA)」卡片上传新版本 `esp32_photo_frame.bin` 并推送。
+   - 设备下次唤醒（或短按 `KEY` 唤醒）同步后，将自动前置验证 `X-OTA-Signature`，在非 USB 电量 `≥ 25%` 条件下流式写入备用 OTA 槽位并核对 SHA-256，随后重启进入新固件；首次成功连通服务端同步后即确认有效并取消回滚，若无法联网则下次复位自动回滚至原槽位。
+5. **电池低功耗实测复核**：
    - Rev2.0 硬件中 AXP2101 的 `ALDO3` 向共用 I2C 总线上的音频编解码器供电，**严禁在睡眠前关闭 `ALDO3` 或 `DCDC1`**（否则会导致 I2C 被 ESD 二极管钳位锁死）。固件已在保持 `ALDO3` 的前提下对 `ES8311`/`ES7210` 发寄存器级软件休眠、用 RTC IO 锁低 `GPIO7` 功放脚、关闭 `ALDO4`（`EPD_VCC`）与未连接电源轨（`DCDC2..5`、`BLDO1/2`、`CPUSLDO`、`DLDO1/2`）、启用轻载自动 PFM 并将 EPD 5 根信号/控制线全部拉低防止反灌。
    - **Rev2.0 实测参考基线**（断开内部锂电池，USB-C `5.20V` 侧串接功率计）：单次 `HTTP 200` 同步+全屏六色刷新总耗时约 **`34 s`**、峰值约 `95 mA`、总耗能仅 **`~2.6 mWh/次`**；Deep Sleep 稳态底噪约为 **`2.5~2.6 mA`（`~13.1~13.4 mW`）**（该数值含 USB VBUS 路径开销，实际接锂电池脱线休眠功耗更低）。若需进一步针对不同硬件批次调优，可在确认原理图后微调 `firmware/components/bsp_rev2/src/axp2101.cpp` 并配合功率计复测唤醒与二次睡眠后的 I2C 传感器连通性。

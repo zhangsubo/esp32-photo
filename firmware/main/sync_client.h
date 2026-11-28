@@ -8,6 +8,8 @@
 
 namespace app {
 
+constexpr char kFirmwareVersion[] = "0.3.0";
+
 struct SyncRequestTelemetry {
     std::string displayed_sha256;
     std::string last_sync_id;
@@ -23,6 +25,14 @@ struct SyncRequestTelemetry {
     uint64_t local_config_revision = 0;
 };
 
+struct OtaOffer {
+    bool available = false;
+    std::string version;
+    uint64_t size_bytes = 0;
+    std::string sha256_hex;
+    std::string signature_hex;
+};
+
 struct SyncResult {
     bool ok = false;
     bool has_new_frame = false;
@@ -32,6 +42,7 @@ struct SyncResult {
     std::string sync_id;
     std::string frame_sha256;
     std::vector<uint8_t> palette4_wire; // 192,054 bytes when has_new_frame == true
+    OtaOffer ota;
 };
 
 /// Perform 1-RTT signed & encrypted device sync against the server.
@@ -56,5 +67,14 @@ bool report_device_status(
     const std::string& sync_id,
     const std::string& status,
     const std::string& detail);
+
+/// Verify signed OTA manifest, stream binary into next OTA slot, verify SHA-256,
+/// and switch boot partition (caller handles Wi-Fi teardown and esp_restart).
+bool perform_signed_ota_update(
+    const DeviceIdentity& identity,
+    const std::string& server_url,
+    const uint8_t server_sign_pub65[65],
+    const OtaOffer& offer,
+    std::string& out_error);
 
 } // namespace app

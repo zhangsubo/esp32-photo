@@ -3,6 +3,7 @@
   let token = sessionStorage.getItem(STORAGE_KEY) || "";
   let devices = [];
   let albums = [];
+  let firmwares = [];
   let selectedDeviceId = null;
 
   const $ = (id) => document.getElementById(id);
@@ -39,7 +40,7 @@
     $("login-card").hidden = true;
     $("dashboard").hidden = false;
     $("auth-controls").hidden = false;
-    await Promise.all([loadStorageInfo(), loadAlbums()]);
+    await Promise.all([loadStorageInfo(), loadAlbums(), loadFirmwares()]);
     await Promise.all([loadDevices(), loadPhotos(), loadTasks(), loadEvents()]);
   }
 
@@ -100,9 +101,13 @@
       const tel = d.telemetry || {};
       const bat = tel.battery_pct != null ? `${tel.battery_pct}%${tel.charging ? "⚡" : ""}` : "--";
       const env = tel.indoor_temp_c != null ? `${tel.indoor_temp_c.toFixed(1)}° / ${tel.indoor_hum_pct?.toFixed(0) ?? "--"}%` : "--";
+      const curFw = tel.fw_version ? `v${tel.fw_version}` : "--";
+      const otaPending = d.target_fw_version && d.target_fw_version !== tel.fw_version
+        ? ` → 待升 v${d.target_fw_version}`
+        : "";
       card.innerHTML = `
         <h3><span>${escapeHtml(d.name)}</span><span>${d.enabled ? "在线白名单" : "已吊销"}</span></h3>
-        <div class="device-meta">ID: ${escapeHtml(d.id)} · rev ${d.config_revision}</div>
+        <div class="device-meta">ID: ${escapeHtml(d.id)} · rev ${d.config_revision} · 固件: ${escapeHtml(curFw + otaPending)}</div>
         <div class="device-meta">天气: ${escapeHtml(d.weather_city_name)} (${d.forecast_days}天) · 相册: ${escapeHtml(d.album_id)}</div>
         <div class="device-meta">电量: ${bat} · 室内: ${env}</div>
         <div class="device-meta">最后同步: ${d.last_seen_at ? d.last_seen_at.slice(0, 19).replace("T", " ") : "尚未连接"}</div>
@@ -148,15 +153,19 @@
     $("cfg-quiet-end").value = String(d.sleep_policy?.quiet_end_hour ?? 7);
     $("cfg-temp-offset").value = String(d.local_policy?.shtc3_temp_offset_c ?? -4.0);
     $("cfg-shared-code").value = "";
+    $("cfg-target-fw").value = d.target_fw_version || "";
     $("cfg-show-indoor").checked = Boolean(d.local_policy?.show_indoor_sensor);
     $("cfg-show-battery").checked = Boolean(d.local_policy?.show_battery);
     $("cfg-allow-local-photo").checked = Boolean(d.local_policy?.allow_local_photo);
     $("cfg-lock-server").checked = Boolean(d.local_policy?.lock_server_url);
 
     const tel = d.telemetry;
+    const fwPart = tel?.fw_version
+      ? ` · 固件 v${tel.fw_version}${d.target_fw_version && d.target_fw_version !== tel.fw_version ? ` → 待升 v${d.target_fw_version}` : ""}`
+      : (d.target_fw_version ? ` · 待升 v${d.target_fw_version}` : "");
     $("device-telemetry-summary").textContent = tel
-      ? `电量 ${tel.battery_mv ?? "--"}mV (${tel.battery_pct ?? "--"}%) · Wi-Fi ${tel.rssi ?? "--"} dBm · SHTC3 ${tel.indoor_temp_c?.toFixed(1) ?? "--"}°C / ${tel.indoor_hum_pct?.toFixed(0) ?? "--"}%`
-      : "暂无设备遥测上报";
+      ? `电量 ${tel.battery_mv ?? "--"}mV (${tel.battery_pct ?? "--"}%) · Wi-Fi ${tel.rssi ?? "--"} dBm · SHTC3 ${tel.indoor_temp_c?.toFixed(1) ?? "--"}°C / ${tel.indoor_hum_pct?.toFixed(0) ?? "--"}%${fwPart}`
+      : `暂无设备遥测上报${fwPart}`;
     refreshPreview(d.id);
     loadTelemetry(d.id);
   }
@@ -359,6 +368,72 @@
     });
   }
 
+  async function loadFirmwares() {
+    firmwares = await api("/api/v1/admin/firmwares");
+    const sel = $("cfg-target-fw");
+    const prevVal = sel.value;
+    sel.innerHTML = '<option value="">保持当前版本（不升级）</option>';
+    firmwares.forEach((fw) => {
+      const opt = document.createElement("option");
+      opt.value = fw.version;
+      opt.textContent = `v${fw.version} (${(fw.size_bytes / 1024).toFixed(0)} KB)`;
+      sel.appendChild(opt);
+    });
+    if (prevVal) sel.value = prevVal;
+
+    const ul = $("firmwares-list");
+    ul.innerHTML = "";
+    if (!firmwares.length) {
+      const empty = document.createElement("li");
+      empty.innerHTML = '<span class="hint">尚未上传签名固件包（上传 ESP-IDF 编译生成的 build/esp32_photo_frame.bin）</span>';
+      ul.appendChild(empty);
+      return;
+    }
+    firmwares.forEach((fw) => {
+      const li = document.createElement("li");
+      const kb = (fw.size_bytes / 1024).toFixed(1);
+      const shortSha = (fw.sha256_hex || "").slice(0, 12);
+      const notes = fw.notes ? ` · ${escapeHtml(fw.notes)}` : "";
+      li.innerHTML = `
+        <div class="fw-meta">
+          <span class="fw-badge">v${escapeHtml(fw.version)}</span>
+          <span>${kb} KB · sha256:${escapeHtml(shortSha)}…${notes}</span>
+          <small class="hint">${escapeHtml((fw.created_at || "").slice(0, 19).replace("T", " "))}</small>
+        </div>
+      `;
+      const actions = document.createElement("div");
+      actions.className = "btn-row";
+      const btnRollout = document.createElement("button");
+      btnRollout.type = "button";
+      btnRollout.textContent = "推送给全部设备";
+      btnRollout.addEventListener("click", async () => {
+        if (!confirm(`确定向全部已注册相框推送固件 v${fw.version} 吗？`)) return;
+        const r = await api(`/api/v1/admin/firmwares/${encodeURIComponent(fw.id)}/rollout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        $("fw-status").classList.remove("error-text");
+        $("fw-status").textContent = `已将 v${fw.version} 下发至 ${r.affected_devices} 台设备（将在下次唤醒同步时自动升级）`;
+        await loadDevices();
+      });
+      const btnDel = document.createElement("button");
+      btnDel.type = "button";
+      btnDel.className = "quiet";
+      btnDel.textContent = "删除";
+      btnDel.addEventListener("click", async () => {
+        if (!confirm(`确定删除固件包 v${fw.version} 吗？`)) return;
+        await api(`/api/v1/admin/firmwares/${encodeURIComponent(fw.id)}`, { method: "DELETE" });
+        await loadFirmwares();
+        await loadDevices();
+      });
+      actions.appendChild(btnRollout);
+      actions.appendChild(btnDel);
+      li.appendChild(actions);
+      ul.appendChild(li);
+    });
+  }
+
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
@@ -500,6 +575,7 @@
           forecast_days: parseInt($("cfg-forecast-days").value, 10),
           sleep_policy: sleepPolicy,
           local_shared_code: $("cfg-shared-code").value.trim() || null,
+          target_fw_version: $("cfg-target-fw").value,
           shtc3_temp_offset_c: parseFloat($("cfg-temp-offset").value),
           show_indoor_sensor: $("cfg-show-indoor").checked,
           show_battery: $("cfg-show-battery").checked,
@@ -587,6 +663,33 @@
     $("ev-title").value = "";
     await loadEvents();
     if (selectedDeviceId) refreshPreview(selectedDeviceId);
+  });
+
+  $("fw-upload-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const file = $("fw-file").files[0];
+    if (!file) return;
+    const ver = $("fw-version").value.trim();
+    if (!ver) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("version", ver);
+    if ($("fw-notes").value.trim()) fd.append("notes", $("fw-notes").value.trim());
+    if ($("fw-rollout-all").checked) fd.append("rollout_all", "1");
+    const statusEl = $("fw-status");
+    statusEl.classList.remove("error-text");
+    statusEl.textContent = "正在上传并计算 P-256 签名...";
+    try {
+      const resp = await api("/api/v1/admin/firmwares", { method: "POST", body: fd });
+      const rolled = resp.rolled_out_devices ? `，已推送至 ${resp.rolled_out_devices} 台设备` : "";
+      statusEl.textContent = `固件 v${resp.firmware.version} 上传并签名成功${rolled}`;
+      $("fw-upload-form").reset();
+      await loadFirmwares();
+      await loadDevices();
+    } catch (err) {
+      statusEl.classList.add("error-text");
+      statusEl.textContent = `上传失败: ${err.message}`;
+    }
   });
 
   if (token) {

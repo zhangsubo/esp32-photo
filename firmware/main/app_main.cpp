@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_ota_ops.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -36,6 +37,20 @@ RTC_DATA_ATTR uint32_t rtc_wifi_fail_streak = 0;
 RTC_DATA_ATTR bool rtc_has_ap_cache = false;
 RTC_DATA_ATTR uint8_t rtc_ap_bssid[6] = {};
 RTC_DATA_ATTR uint8_t rtc_ap_channel = 0;
+RTC_DATA_ATTR char rtc_ota_fail_ver[36] = {};
+RTC_DATA_ATTR uint8_t rtc_ota_fail_cnt = 0;
+
+void mark_running_firmware_valid_if_pending() {
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (!running) return;
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    if (esp_ota_get_state_partition(running, &state) == ESP_OK
+        && state == ESP_OTA_IMG_PENDING_VERIFY) {
+        const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        ESP_LOGI(TAG, "Confirmed OTA firmware valid on %s (err=%d)",
+            running->label, static_cast<int>(err));
+    }
+}
 
 class PanelHardwareAdapter {
 public:
@@ -235,8 +250,8 @@ extern "C" void app_main(void) {
 
     const auto bat = pmic.read_battery();
     const auto env = shtc3.measure_and_sleep(effective_cfg.shtc3_temp_offset_c);
-    ESP_LOGI(TAG, "Boot telemetry: id=%s bat=%u%% (%umV, chg=%d, vbus=%d) shtc3_valid=%d",
-        identity.device_id.c_str(), bat.percent, bat.voltage_mv,
+    ESP_LOGI(TAG, "Boot telemetry: id=%s fw=%s bat=%u%% (%umV, chg=%d, vbus=%d) shtc3_valid=%d",
+        identity.device_id.c_str(), app::kFirmwareVersion, bat.percent, bat.voltage_mv,
         bat.charging ? 1 : 0, bat.vbus_present ? 1 : 0, env.valid ? 1 : 0);
 
     bsp_rev2::Epd7in3e epd;
@@ -248,6 +263,7 @@ extern "C" void app_main(void) {
         || effective_cfg.server_url.empty();
 
     if (enter_portal) {
+        mark_running_firmware_valid_if_pending();
         bsp_rev2::set_green_led(true);
         portal::PortalContext pctx;
         pctx.device_id = identity.device_id;
@@ -307,9 +323,11 @@ extern "C" void app_main(void) {
                     identity, effective_cfg.server_url, ESP_PHOTO_SERVER_SIGN_PUBKEY, tel);
 
                 if (sync_res.ok) {
+                    mark_running_firmware_valid_if_pending();
                     sleep_seconds = sync_res.sleep_seconds;
-                    ESP_LOGI(TAG, "Sync ok=1 has_new_frame=%d srv_rev=%llu sleep=%llu",
+                    ESP_LOGI(TAG, "Sync ok=1 has_new_frame=%d ota=%s srv_rev=%llu sleep=%llu",
                         sync_res.has_new_frame ? 1 : 0,
+                        sync_res.ota.available ? sync_res.ota.version.c_str() : "none",
                         static_cast<unsigned long long>(sync_res.server_config_revision),
                         static_cast<unsigned long long>(sleep_seconds));
                     if (sync_res.server_config_revision > effective_cfg.applied_server_revision) {
@@ -320,6 +338,64 @@ extern "C" void app_main(void) {
                             store,
                             effective_cfg.applied_server_revision);
                         effective_cfg = store.load_effective_config();
+                    }
+
+                    if (sync_res.ota.available) {
+                        const bool same_fail_ver = (std::strcmp(rtc_ota_fail_ver, sync_res.ota.version.c_str()) == 0);
+                        const uint8_t fail_cnt = same_fail_ver ? rtc_ota_fail_cnt : 0;
+                        const bool low_battery_block = (bat.valid && !bat.charging && !bat.vbus_present && bat.percent < 25);
+                        if (fail_cnt >= 3) {
+                            ESP_LOGW(TAG, "OTA v%s skipped after %u consecutive failures",
+                                sync_res.ota.version.c_str(), unsigned(fail_cnt));
+                        } else if (low_battery_block) {
+                            ESP_LOGW(TAG, "OTA v%s deferred due to low battery (%u%%, no USB)",
+                                sync_res.ota.version.c_str(), unsigned(bat.percent));
+                        } else {
+                            ESP_LOGI(TAG, "Starting signed OTA update -> v%s (%llu bytes)",
+                                sync_res.ota.version.c_str(),
+                                static_cast<unsigned long long>(sync_res.ota.size_bytes));
+                            bsp_rev2::set_green_led(true);
+                            std::string ota_err;
+                            const bool ota_ok = app::perform_signed_ota_update(
+                                identity,
+                                effective_cfg.server_url,
+                                ESP_PHOTO_SERVER_SIGN_PUBKEY,
+                                sync_res.ota,
+                                ota_err);
+                            bsp_rev2::set_green_led(false);
+                            if (ota_ok) {
+                                rtc_ota_fail_ver[0] = '\0';
+                                rtc_ota_fail_cnt = 0;
+                                app::report_device_status(
+                                    identity,
+                                    effective_cfg.server_url,
+                                    sync_res.sync_id,
+                                    "ota_reboot",
+                                    "upgrading to v" + sync_res.ota.version);
+                                ESP_LOGI(TAG, "OTA v%s staged; restarting into new slot",
+                                    sync_res.ota.version.c_str());
+                                sta.deinit();
+                                vTaskDelay(pdMS_TO_TICKS(100));
+                                esp_restart();
+                            } else {
+                                std::strncpy(
+                                    rtc_ota_fail_ver,
+                                    sync_res.ota.version.c_str(),
+                                    sizeof(rtc_ota_fail_ver) - 1);
+                                rtc_ota_fail_ver[sizeof(rtc_ota_fail_ver) - 1] = '\0';
+                                rtc_ota_fail_cnt = static_cast<uint8_t>(fail_cnt + 1);
+                                ESP_LOGE(TAG, "OTA v%s failed (%u/3): %s",
+                                    sync_res.ota.version.c_str(),
+                                    unsigned(rtc_ota_fail_cnt),
+                                    ota_err.c_str());
+                                app::report_device_status(
+                                    identity,
+                                    effective_cfg.server_url,
+                                    sync_res.sync_id,
+                                    "ota_failed",
+                                    ota_err);
+                            }
+                        }
                     }
 
                     // Turn off Wi-Fi radio immediately before panel refresh to save battery!

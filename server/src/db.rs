@@ -81,8 +81,20 @@ pub struct DeviceRecord {
     pub last_seen_at: Option<String>,
     pub telemetry: Option<DeviceTelemetry>,
     pub current_frame_sha256: Option<String>,
+    pub target_fw_version: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FirmwareReleaseRecord {
+    pub id: String,
+    pub version: String,
+    pub size_bytes: u64,
+    pub sha256_hex: String,
+    pub signature_hex: String,
+    pub notes: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -234,6 +246,8 @@ pub struct UpdateDeviceInput {
     pub shtc3_temp_offset_c: Option<f32>,
     pub show_indoor_sensor: Option<bool>,
     pub show_battery: Option<bool>,
+    /// Empty string clears `target_fw_version`; non-empty string sets target OTA release version.
+    pub target_fw_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -259,6 +273,7 @@ pub struct Database {
     photos_dir: PathBuf,
     thumbs_dir: PathBuf,
     qiniu_cache_dir: PathBuf,
+    firmwares_dir: PathBuf,
     admin_token: String,
     conn: Mutex<Connection>,
 }
@@ -275,9 +290,11 @@ impl Database {
         let photos_dir = data_dir.join("photos");
         let thumbs_dir = data_dir.join("thumbs");
         let qiniu_cache_dir = data_dir.join("qiniu-cache");
+        let firmwares_dir = data_dir.join("firmwares");
         fs::create_dir_all(&photos_dir)?;
         fs::create_dir_all(&thumbs_dir)?;
         fs::create_dir_all(&qiniu_cache_dir)?;
+        fs::create_dir_all(&firmwares_dir)?;
 
         let admin_token = load_or_create_secret(&data_dir.join("admin-token.txt"), 24)?;
 
@@ -395,6 +412,16 @@ impl Database {
                 lon REAL NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS firmware_releases (
+                id TEXT PRIMARY KEY,
+                version TEXT NOT NULL UNIQUE,
+                size_bytes INTEGER NOT NULL,
+                sha256_hex TEXT NOT NULL,
+                signature_hex TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             "#,
         )?;
 
@@ -422,12 +449,14 @@ impl Database {
             "rotation_state_json",
             "TEXT NOT NULL DEFAULT '{}'",
         )?;
+        ensure_column(&conn, "devices", "target_fw_version", "TEXT")?;
 
         Ok(Self {
             data_dir: data_dir.to_path_buf(),
             photos_dir,
             thumbs_dir,
             qiniu_cache_dir,
+            firmwares_dir,
             admin_token,
             conn: Mutex::new(conn),
         })
@@ -453,6 +482,10 @@ impl Database {
     pub fn qiniu_cache_file_path(&self, photo: &PhotoRecord) -> PathBuf {
         self.qiniu_cache_dir
             .join(format!("{}.{}", photo.id, photo.original_ext))
+    }
+
+    pub fn firmware_file_path(&self, id: &str) -> PathBuf {
+        self.firmwares_dir.join(format!("{id}.bin"))
     }
 
     pub fn create_device(&self, input: CreateDeviceInput) -> Result<(DeviceRecord, Option<String>)> {
@@ -575,7 +608,8 @@ impl Database {
                     weather_city_name, weather_lat, weather_lon, forecast_days,
                     display_mode, album_id, selected_photo_id, rotation,
                     sleep_policy_json, local_policy_json, config_revision, frame_sequence,
-                    last_seen_at, telemetry_json, current_frame_sha256, created_at, updated_at
+                    last_seen_at, telemetry_json, current_frame_sha256, created_at, updated_at,
+                    target_fw_version
              FROM devices ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_device)?;
@@ -593,7 +627,8 @@ impl Database {
                     weather_city_name, weather_lat, weather_lon, forecast_days,
                     display_mode, album_id, selected_photo_id, rotation,
                     sleep_policy_json, local_policy_json, config_revision, frame_sequence,
-                    last_seen_at, telemetry_json, current_frame_sha256, created_at, updated_at
+                    last_seen_at, telemetry_json, current_frame_sha256, created_at, updated_at,
+                    target_fw_version
              FROM devices WHERE id = ?1",
             params![id],
             row_to_device,
@@ -701,6 +736,17 @@ impl Database {
         if let Some(show_bat) = patch.show_battery {
             dev.local_policy.show_battery = show_bat;
         }
+        if let Some(target_raw) = patch.target_fw_version {
+            let trimmed = target_raw.trim();
+            if trimmed.is_empty() {
+                dev.target_fw_version = None;
+            } else {
+                if self.get_firmware_by_version(trimmed)?.is_none() {
+                    return Err(anyhow!("目标固件版本不存在: {trimmed}"));
+                }
+                dev.target_fw_version = Some(trimmed.to_string());
+            }
+        }
 
         dev.config_revision += 1;
         dev.updated_at = Utc::now().to_rfc3339();
@@ -717,7 +763,7 @@ impl Database {
                 forecast_days = ?10, display_mode = ?11, album_id = ?12,
                 selected_photo_id = ?13, rotation = ?14,
                 sleep_policy_json = ?15, local_policy_json = ?16,
-                config_revision = ?17, updated_at = ?18
+                config_revision = ?17, updated_at = ?18, target_fw_version = ?19
             WHERE id = ?1
             "#,
             params![
@@ -739,9 +785,153 @@ impl Database {
                 local_json,
                 dev.config_revision as i64,
                 dev.updated_at,
+                dev.target_fw_version,
             ],
         )?;
         Ok(Some(dev))
+    }
+
+    pub fn create_firmware_release(
+        &self,
+        version: &str,
+        bytes: &[u8],
+        sha256_hex: &str,
+        signature_hex: &str,
+        notes: &str,
+    ) -> Result<FirmwareReleaseRecord> {
+        let ver = version.trim();
+        if ver.is_empty()
+            || ver.len() > 32
+            || !ver
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+        {
+            return Err(anyhow!(
+                "版本号仅支持 1-32 位字母、数字与 . _ + -（例如 0.3.0）"
+            ));
+        }
+        if self.get_firmware_by_version(ver)?.is_some() {
+            return Err(anyhow!("固件版本 {ver} 已存在，请使用新版本号或先删除旧包"));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let bin_path = self.firmware_file_path(&id);
+        let tmp_path = self.firmwares_dir.join(format!("{id}.bin.tmp"));
+        fs::write(&tmp_path, bytes)?;
+        fs::rename(&tmp_path, &bin_path)?;
+
+        let conn = self.conn.lock().unwrap();
+        let res = conn.execute(
+            "INSERT INTO firmware_releases (id, version, size_bytes, sha256_hex, signature_hex, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                ver,
+                bytes.len() as i64,
+                sha256_hex.to_ascii_lowercase(),
+                signature_hex.to_ascii_lowercase(),
+                notes.trim(),
+                now
+            ],
+        );
+        if let Err(err) = res {
+            let _ = fs::remove_file(&bin_path);
+            return Err(err.into());
+        }
+
+        Ok(FirmwareReleaseRecord {
+            id,
+            version: ver.to_string(),
+            size_bytes: bytes.len() as u64,
+            sha256_hex: sha256_hex.to_ascii_lowercase(),
+            signature_hex: signature_hex.to_ascii_lowercase(),
+            notes: notes.trim().to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_firmware_releases(&self) -> Result<Vec<FirmwareReleaseRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, version, size_bytes, sha256_hex, signature_hex, notes, created_at
+             FROM firmware_releases ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_firmware)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_firmware_by_version(&self, version: &str) -> Result<Option<FirmwareReleaseRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, version, size_bytes, sha256_hex, signature_hex, notes, created_at
+             FROM firmware_releases WHERE version = ?1",
+            params![version.trim()],
+            row_to_firmware,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn get_firmware_by_id(&self, id: &str) -> Result<Option<FirmwareReleaseRecord>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, version, size_bytes, sha256_hex, signature_hex, notes, created_at
+             FROM firmware_releases WHERE id = ?1",
+            params![id],
+            row_to_firmware,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_firmware_release(&self, id: &str) -> Result<bool> {
+        let Some(rec) = self.get_firmware_by_id(id)? else {
+            return Ok(false);
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE devices SET target_fw_version = NULL WHERE target_fw_version = ?1",
+            params![rec.version],
+        )?;
+        let rows = conn.execute("DELETE FROM firmware_releases WHERE id = ?1", params![id])?;
+        drop(conn);
+        let _ = fs::remove_file(self.firmware_file_path(id));
+        Ok(rows > 0)
+    }
+
+    pub fn set_target_firmware(
+        &self,
+        device_id: Option<&str>,
+        target_version: Option<&str>,
+    ) -> Result<usize> {
+        let normalized = target_version
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref ver) = normalized {
+            if self.get_firmware_by_version(ver)?.is_none() {
+                return Err(anyhow!("目标固件版本不存在: {ver}"));
+            }
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let affected = if let Some(dev_id) = device_id {
+            conn.execute(
+                "UPDATE devices SET target_fw_version = ?2, updated_at = ?3 WHERE id = ?1",
+                params![dev_id, normalized, now],
+            )?
+        } else {
+            conn.execute(
+                "UPDATE devices SET target_fw_version = ?1, updated_at = ?2",
+                params![normalized, now],
+            )?
+        };
+        Ok(affected)
     }
 
     pub fn delete_device(&self, id: &str) -> Result<bool> {
@@ -1486,6 +1676,19 @@ fn row_to_device(r: &rusqlite::Row) -> rusqlite::Result<DeviceRecord> {
         current_frame_sha256: r.get(20)?,
         created_at: r.get(21)?,
         updated_at: r.get(22)?,
+        target_fw_version: r.get(23)?,
+    })
+}
+
+fn row_to_firmware(r: &rusqlite::Row) -> rusqlite::Result<FirmwareReleaseRecord> {
+    Ok(FirmwareReleaseRecord {
+        id: r.get(0)?,
+        version: r.get(1)?,
+        size_bytes: r.get::<_, i64>(2)? as u64,
+        sha256_hex: r.get(3)?,
+        signature_hex: r.get(4)?,
+        notes: r.get(5)?,
+        created_at: r.get(6)?,
     })
 }
 

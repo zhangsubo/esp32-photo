@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "src/epf1.cpp"
+        "src/ota_manifest.cpp"
         "src/request_signer.cpp"
         "src/palette4.cpp"
         "src/config_merge.cpp"

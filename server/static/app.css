@@ -231,3 +231,14 @@ input, select, textarea {
 dialog { border: 1px solid var(--border); border-radius: 10px; max-width: 560px; width: 92%; }
 .dialog-form { display: flex; flex-direction: column; gap: 10px; }
 .dialog-form label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.fw-form { align-items: center; }
+.fw-list li { gap: 12px; flex-wrap: wrap; }
+.fw-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fw-badge {
+  background: #1b1b1b;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+}

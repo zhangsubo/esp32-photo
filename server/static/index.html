@@ -113,6 +113,11 @@
               <label>远程重置本机家庭共享码（留空不变）
                 <input id="cfg-shared-code" type="text" placeholder="输入新共享码以覆写">
               </label>
+              <label>目标固件版本 (远程 OTA)
+                <select id="cfg-target-fw">
+                  <option value="">保持当前版本（不升级）</option>
+                </select>
+              </label>
               <label>画面状态图标
                 <div class="checks">
                   <label class="chk"><input id="cfg-show-indoor" type="checkbox" checked> 室内温湿度</label>
@@ -193,6 +198,22 @@
           <ul id="events-list" class="item-list"></ul>
         </section>
       </div>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>固件远程升级 (OTA)</h2>
+          <span class="hint">服务端自动使用 P-256 私钥签发固件清单，设备验签通过后流式写入备用 OTA 分区并支持故障自动回滚</span>
+        </div>
+        <form id="fw-upload-form" class="upload-form fw-form">
+          <input id="fw-file" type="file" accept=".bin" required>
+          <input id="fw-version" type="text" maxlength="32" placeholder="版本号（如 0.3.1）" required>
+          <input id="fw-notes" type="text" maxlength="120" placeholder="更新说明（可选）">
+          <label class="chk"><input id="fw-rollout-all" type="checkbox"> 上传后立即推送给全部设备</label>
+          <button type="submit">上传并签名</button>
+        </form>
+        <p id="fw-status" class="status-msg" role="status"></p>
+        <ul id="firmwares-list" class="item-list fw-list"></ul>
+      </section>
     </div>
   </main>
 

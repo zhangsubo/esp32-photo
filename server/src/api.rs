@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::crypto::{
     constant_time_str_eq, parse_uncompressed_pubkey_hex, parse_verifying_key_hex, seal_envelope,
-    verify_device_request, EnvelopePayloadType, ServerKeys,
+    sign_ota_manifest, verify_device_request, EnvelopePayloadType, ServerKeys,
 };
 use crate::db::{
     CreateDeviceInput, CreateEventInput, CropFocus, Database, DeviceRecord, DeviceTelemetry,
@@ -40,6 +40,9 @@ use crate::weather::{build_weather_view, refresh_all_device_weather, resolve_cit
 pub const ENVELOPE_MEDIA_TYPE: &str = "application/vnd.espphoto.envelope-v1";
 pub const DEFAULT_PLATFORM_NAME: &str = "ESP32 Photo 管理平台";
 const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
+const MIN_FIRMWARE_BYTES: usize = 16 * 1024;
+const MAX_OTA_SLOT_BYTES: usize = 3 * 1024 * 1024;
+const MAX_FIRMWARE_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const ALLOWED_CLOCK_SKEW_SECS: i64 = 300;
 const NONCE_TTL_SECS: i64 = 600;
 const DEFAULT_LOCAL_LINK_TTL_SECS: u64 = 600;
@@ -126,13 +129,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/events", get(admin_list_events).post(admin_add_event))
         .route("/events/{id}", delete(admin_delete_event))
         .route("/weather/refresh", post(admin_refresh_weather))
+        .route(
+            "/firmwares",
+            get(admin_list_firmwares).post(
+                admin_upload_firmware.layer(DefaultBodyLimit::max(MAX_FIRMWARE_UPLOAD_BYTES)),
+            ),
+        )
+        .route("/firmwares/{id}", delete(admin_delete_firmware))
+        .route("/firmwares/{id}/rollout", post(admin_rollout_firmware))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_admin_auth));
 
     let device_routes = Router::new()
         .route("/sync", post(device_sync))
         .route("/config", get(device_config))
         .route("/report", post(device_report))
-        .route("/album", get(device_album));
+        .route("/album", get(device_album))
+        .route("/ota", get(device_download_ota));
 
     Router::new()
         .route("/", get(ui_index))
@@ -640,6 +652,33 @@ async fn device_sync(
         HeaderValue::from_str(&dev.rotation.to_string()).unwrap(),
     );
 
+    if let Some(ref target_ver) = dev.target_fw_version {
+        if telemetry.fw_version.as_deref() != Some(target_ver.as_str()) {
+            if let Some(fw) = state
+                .db
+                .get_firmware_by_version(target_ver)
+                .map_err(ApiError::internal)?
+            {
+                resp_headers.insert(
+                    "X-OTA-Version",
+                    HeaderValue::from_str(&fw.version).unwrap(),
+                );
+                resp_headers.insert(
+                    "X-OTA-Size",
+                    HeaderValue::from_str(&fw.size_bytes.to_string()).unwrap(),
+                );
+                resp_headers.insert(
+                    "X-OTA-SHA256",
+                    HeaderValue::from_str(&fw.sha256_hex).unwrap(),
+                );
+                resp_headers.insert(
+                    "X-OTA-Signature",
+                    HeaderValue::from_str(&fw.signature_hex).unwrap(),
+                );
+            }
+        }
+    }
+
     if unchanged {
         info!(device = %dev.id, sleep_secs, "device sync 204 unchanged");
         return Ok((StatusCode::NO_CONTENT, resp_headers).into_response());
@@ -817,6 +856,74 @@ async fn device_album(
         "selected_photo_id": dev.selected_photo_id,
         "photos": items,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct OtaDownloadQuery {
+    version: Option<String>,
+}
+
+async fn device_download_ota(
+    State(state): State<AppState>,
+    method: Method,
+    uri: OriginalUri,
+    headers: HeaderMap,
+    Query(q): Query<OtaDownloadQuery>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let dev = authenticate_device(&state, &method, &uri, &headers, &body)?;
+    let requested = q
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(dev.target_fw_version.as_deref())
+        .ok_or_else(|| ApiError::not_found("未指定可下载固件版本"))?;
+
+    let fw = state
+        .db
+        .get_firmware_by_version(requested)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("目标固件版本不存在"))?;
+
+    let bin_path = state.db.firmware_file_path(&fw.id);
+    let bin_bytes = tokio::fs::read(&bin_path)
+        .await
+        .map_err(|_| ApiError::not_found("固件二进制文件缺失"))?;
+
+    if bin_bytes.len() as u64 != fw.size_bytes {
+        return Err(ApiError::internal("stored firmware size mismatch"));
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    resp_headers.insert(
+        "X-OTA-Version",
+        HeaderValue::from_str(&fw.version).unwrap(),
+    );
+    resp_headers.insert(
+        "X-OTA-Size",
+        HeaderValue::from_str(&fw.size_bytes.to_string()).unwrap(),
+    );
+    resp_headers.insert(
+        "X-OTA-SHA256",
+        HeaderValue::from_str(&fw.sha256_hex).unwrap(),
+    );
+    resp_headers.insert(
+        "X-OTA-Signature",
+        HeaderValue::from_str(&fw.signature_hex).unwrap(),
+    );
+
+    info!(
+        device = %dev.id,
+        version = %fw.version,
+        bytes = bin_bytes.len(),
+        "device OTA firmware download"
+    );
+    Ok((StatusCode::OK, resp_headers, bin_bytes).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1510,4 +1617,153 @@ async fn admin_delete_event(
 async fn admin_refresh_weather(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
     refresh_all_device_weather(&state.db, &state.http_client).await;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn admin_list_firmwares(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let list = state
+        .db
+        .list_firmware_releases()
+        .map_err(ApiError::internal)?;
+    Ok(Json(list))
+}
+
+async fn admin_upload_firmware(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<impl IntoResponse, ApiError> {
+    let mut bin_bytes: Option<Vec<u8>> = None;
+    let mut version = String::new();
+    let mut notes = String::new();
+    let mut rollout_all = false;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("固件表单解析失败: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "file" => {
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError::bad_request(format!("读取固件文件失败: {e}")))?;
+                if data.len() > MAX_OTA_SLOT_BYTES {
+                    return Err(ApiError::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "固件体积超出 3 MB OTA 分区上限",
+                    ));
+                }
+                bin_bytes = Some(data.to_vec());
+            }
+            "version" => {
+                version = field.text().await.unwrap_or_default().trim().to_string();
+            }
+            "notes" => {
+                notes = field.text().await.unwrap_or_default().trim().to_string();
+            }
+            "rollout_all" => {
+                let raw = field.text().await.unwrap_or_default();
+                let v = raw.trim().to_ascii_lowercase();
+                rollout_all = matches!(v.as_str(), "1" | "true" | "yes" | "on");
+            }
+            _ => {}
+        }
+    }
+
+    if version.is_empty() {
+        return Err(ApiError::bad_request("缺少 firmware version 字段"));
+    }
+    let raw = bin_bytes.ok_or_else(|| ApiError::bad_request("缺少固件 file 字段"))?;
+    if raw.len() < MIN_FIRMWARE_BYTES {
+        return Err(ApiError::bad_request("固件文件过小（需 >= 16 KB）"));
+    }
+    if raw.len() > MAX_OTA_SLOT_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "固件体积超出 3 MB OTA 分区上限",
+        ));
+    }
+    if raw[0] != 0xE9 {
+        return Err(ApiError::bad_request(
+            "无效的 ESP-IDF 固件镜像（首字节须为 0xE9，请上传 build/esp32_photo_frame.bin）",
+        ));
+    }
+
+    let sha256_hex = hex::encode(Sha256::digest(&raw));
+    let ota_sig_hex = sign_ota_manifest(
+        state.keys.signing_key(),
+        &version,
+        raw.len() as u64,
+        &sha256_hex,
+    );
+
+    let rec = state
+        .db
+        .create_firmware_release(&version, &raw, &sha256_hex, &ota_sig_hex, &notes)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let rolled_out = if rollout_all {
+        state
+            .db
+            .set_target_firmware(None, Some(&rec.version))
+            .map_err(ApiError::internal)?
+    } else {
+        0
+    };
+
+    info!(
+        version = %rec.version,
+        bytes = rec.size_bytes,
+        rolled_out,
+        "uploaded signed OTA firmware release"
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "firmware": rec,
+            "rolled_out_devices": rolled_out,
+        })),
+    ))
+}
+
+async fn admin_delete_firmware(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let deleted = state
+        .db
+        .delete_firmware_release(&id)
+        .map_err(ApiError::internal)?;
+    if !deleted {
+        return Err(ApiError::not_found("固件版本不存在"));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[derive(Deserialize, Default)]
+struct RolloutFirmwareInput {
+    device_id: Option<String>,
+}
+
+async fn admin_rollout_firmware(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<RolloutFirmwareInput>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let fw = state
+        .db
+        .get_firmware_by_id(&id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("固件版本不存在"))?;
+    let device_id = body.and_then(|Json(v)| v.device_id);
+    let affected = state
+        .db
+        .set_target_firmware(device_id.as_deref(), Some(&fw.version))
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "version": fw.version,
+        "affected_devices": affected,
+    })))
 }

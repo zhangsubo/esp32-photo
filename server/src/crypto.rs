@@ -242,6 +242,46 @@ pub fn verify_device_request(
         .map_err(|_| CryptoError::InvalidSignature)
 }
 
+/// Canonical signing input for signed OTA firmware manifests.
+pub fn canonical_ota_manifest(version: &str, size_bytes: u64, sha256_hex: &str) -> Vec<u8> {
+    format!(
+        "esp32-photo-ota-v1\n{}\n{}\n{}",
+        version.trim(),
+        size_bytes,
+        sha256_hex.trim().to_ascii_lowercase()
+    )
+    .into_bytes()
+}
+
+/// Sign an OTA firmware manifest with the server master P-256 signing key.
+/// Returns 128-char lowercase hex encoding of raw 64-byte `(r || s)` signature.
+pub fn sign_ota_manifest(
+    signing_key: &SigningKey,
+    version: &str,
+    size_bytes: u64,
+    sha256_hex: &str,
+) -> String {
+    let msg = canonical_ota_manifest(version, size_bytes, sha256_hex);
+    let sig: Signature = signing_key.sign(&msg);
+    hex::encode(sig.to_bytes())
+}
+
+/// Verify an OTA firmware manifest signature against the server P-256 public key.
+pub fn verify_ota_manifest(
+    verifying_key: &VerifyingKey,
+    version: &str,
+    size_bytes: u64,
+    sha256_hex: &str,
+    signature_hex: &str,
+) -> Result<(), CryptoError> {
+    let raw_sig = hex::decode(signature_hex.trim()).map_err(|_| CryptoError::InvalidSignature)?;
+    let sig = Signature::from_slice(&raw_sig).map_err(|_| CryptoError::InvalidSignature)?;
+    let msg = canonical_ota_manifest(version, size_bytes, sha256_hex);
+    verifying_key
+        .verify(&msg, &sig)
+        .map_err(|_| CryptoError::InvalidSignature)
+}
+
 pub fn device_id_hash16(device_id: &str) -> [u8; 16] {
     let digest = Sha256::digest(device_id.as_bytes());
     let mut out = [0u8; 16];
@@ -636,5 +676,21 @@ mod tests {
         assert!(verify_shared_code("884219", &encoded));
         assert!(!verify_shared_code("000000", &encoded));
         assert!(!verify_shared_code("884219", "v1$bad$hash"));
+    }
+
+    #[test]
+    fn ota_manifest_sign_and_tamper_rejection() {
+        let server = ServerKeys::from_signing_key(SigningKey::random(&mut OsRng));
+        let sha_hex = hex::encode(Sha256::digest(b"esp32-ota-sample-binary"));
+        let sig_hex = sign_ota_manifest(server.signing_key(), "0.3.0", 1_096_800, &sha_hex);
+        assert_eq!(sig_hex.len(), 128);
+        verify_ota_manifest(server.verifying_key(), "0.3.0", 1_096_800, &sha_hex, &sig_hex).unwrap();
+        // Tampered version, size, digest, or wrong key must all fail.
+        assert!(verify_ota_manifest(server.verifying_key(), "0.3.1", 1_096_800, &sha_hex, &sig_hex).is_err());
+        assert!(verify_ota_manifest(server.verifying_key(), "0.3.0", 1_096_801, &sha_hex, &sig_hex).is_err());
+        let bad_sha = hex::encode(Sha256::digest(b"tampered"));
+        assert!(verify_ota_manifest(server.verifying_key(), "0.3.0", 1_096_800, &bad_sha, &sig_hex).is_err());
+        let other = ServerKeys::from_signing_key(SigningKey::random(&mut OsRng));
+        assert!(verify_ota_manifest(other.verifying_key(), "0.3.0", 1_096_800, &sha_hex, &sig_hex).is_err());
     }
 }
