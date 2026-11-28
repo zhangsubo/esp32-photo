@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>博博的相框 PRO 管理平台</title>
+  <title>{{PLATFORM_NAME}}</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>博博的相框 PRO 管理平台</h1>
+      <h1>{{PLATFORM_NAME}}</h1>
       <span class="badge">服务端高权限</span>
     </div>
     <div id="auth-controls" class="auth-controls" hidden>
@@ -21,7 +21,7 @@
 
   <main class="container">
     <section id="login-card" class="card login-card">
-      <h2>登录博博的相框 PRO 管理平台</h2>
+      <h2>登录{{PLATFORM_NAME}}</h2>
       <p class="hint">请输入服务器数据目录中 <code>admin-token.txt</code> 的访问凭证。该管理台权限高于相框本机热点管理端。</p>
       <form id="login-form" class="inline-form">
         <input id="admin-token-input" type="password" placeholder="粘贴 admin-token" required autocomplete="off">

@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use esp32_photo_server::api::{build_router, AppState};
+use esp32_photo_server::api::{build_router, AppState, DEFAULT_PLATFORM_NAME};
 use esp32_photo_server::crypto::{
     hash_shared_code, parse_verifying_key_hex, seal_envelope, verify_device_request,
     EnvelopePayloadType, ServerKeys,
@@ -28,7 +28,7 @@ use esp32_photo_server::schedule::SleepPolicy;
 use esp32_photo_server::weather::{weather_refresh_loop, DailyForecastView, WeatherView};
 
 #[derive(Parser)]
-#[command(name = "esp32-photo-server", about = "博博的相框 PRO 管理平台服务端")]
+#[command(name = "esp32-photo-server", about = "ESP32 Photo 电子相框管理平台服务端")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -44,6 +44,9 @@ enum Commands {
         port: u16,
         #[arg(long, default_value = "../data")]
         data_dir: PathBuf,
+        /// Platform display name shown in the Web console (also configurable via ESP_PHOTO_PLATFORM_NAME)
+        #[arg(long)]
+        platform_name: Option<String>,
     },
     /// Render a standalone 800x480 sample PNG frame for layout verification
     RenderSample {
@@ -200,7 +203,14 @@ async fn main() -> Result<()> {
             host,
             port,
             data_dir,
+            platform_name,
         } => {
+            let platform_name = platform_name
+                .or_else(|| std::env::var("ESP_PHOTO_PLATFORM_NAME").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| DEFAULT_PLATFORM_NAME.to_string());
+
             let db = Arc::new(Database::open(&data_dir)?);
             let keys = Arc::new(ServerKeys::load_or_create(&data_dir)?);
             let renderer = Arc::new(Renderer::new()?);
@@ -222,12 +232,14 @@ async fn main() -> Result<()> {
                 renderer,
                 http_client,
                 qiniu: qiniu.clone(),
+                platform_name: platform_name.clone(),
             });
 
             let addr: SocketAddr = format!("{host}:{port}").parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
             info!(
-                "博博的相框 PRO 管理平台服务端 listening on http://{} (data_dir={})",
+                "{}服务端 listening on http://{} (data_dir={})",
+                platform_name,
                 addr,
                 data_dir.display()
             );

@@ -38,6 +38,7 @@ use crate::schedule::compute_next_sleep_seconds;
 use crate::weather::{build_weather_view, refresh_all_device_weather, resolve_city_coordinates};
 
 pub const ENVELOPE_MEDIA_TYPE: &str = "application/vnd.espphoto.envelope-v1";
+pub const DEFAULT_PLATFORM_NAME: &str = "ESP32 Photo 管理平台";
 const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 const ALLOWED_CLOCK_SKEW_SECS: i64 = 300;
 const NONCE_TTL_SECS: i64 = 600;
@@ -50,6 +51,7 @@ pub struct AppState {
     pub renderer: Arc<Renderer>,
     pub http_client: reqwest::Client,
     pub qiniu: Option<Arc<QiniuConfig>>,
+    pub platform_name: String,
 }
 
 #[derive(Debug)]
@@ -277,8 +279,25 @@ async fn healthz() -> impl IntoResponse {
     (headers, Json(serde_json::json!({ "status": "ok", "server_time": ts })))
 }
 
-async fn ui_index() -> impl IntoResponse {
-    Html(include_str!("../static/index.html"))
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+async fn ui_index(State(state): State<AppState>) -> impl IntoResponse {
+    let rendered = include_str!("../static/index.html")
+        .replace("{{PLATFORM_NAME}}", &escape_html(&state.platform_name));
+    Html(rendered)
 }
 
 async fn ui_css() -> impl IntoResponse {

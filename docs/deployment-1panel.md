@@ -1,6 +1,6 @@
-# Linux + 1Panel 生产部署指南（博博的相框 PRO 管理平台）
+# Linux + 1Panel 生产部署指南（ESP32 Photo 管理平台）
 
-本文档描述如何将 **博博的相框 PRO 管理平台**（`esp32-photo` Rust 服务端）以单二进制方式部署到 Linux 服务器，并通过 1Panel 面板的 OpenResty 托管 HTTPS 反向代理。
+本文档描述如何将 **ESP32 Photo 管理平台**（`esp32-photo` Rust 服务端）以单二进制方式部署到 Linux 服务器，并通过 1Panel 面板的 OpenResty 托管 HTTPS 反向代理。
 
 > 安全提示：请将示例中的 `frame.example.org`、`/opt/esp32-photo`、`espphoto` 替换为你的实际域名、目录与系统用户。切勿把真实域名、IP、Token 或 `.pem` 私钥写入版本库。
 
@@ -60,6 +60,8 @@ User=espphoto
 Group=espphoto
 WorkingDirectory=/opt/esp32-photo
 Environment=RUST_LOG=info
+# 可选：自定义 Web 管理平台标题（默认：ESP32 Photo 管理平台）
+# Environment=ESP_PHOTO_PLATFORM_NAME=我的相框管理平台
 # 若使用自定义字体路径可取消下行注释：
 # Environment=ESP_PHOTO_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
 # 可选：启用七牛云私有存储桶（不配置则默认使用本地存储；严禁将真实 AK/SK 提交进仓库）
