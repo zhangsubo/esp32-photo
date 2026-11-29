@@ -54,7 +54,7 @@ esp32-photo/
 │   ├── sdkconfig.defaults
 │   ├── components/
 │   │   ├── bsp_rev2/             # Rev2.0 EPD、AXP2101、SHTC3、音频低功耗与 Deep Sleep 驱动
-│   │   ├── frame_proto/          # 跨端共享 C++17 协议、EPF1 解密、palette4 解码、配置合并与屏恢复状态机
+│   │   ├── frame_proto/          # 跨端共享 C++17 协议、EPF1 解密、OTA 清单验签、palette4 解码、配置合并与屏恢复状态机
 │   │   └── portal/               # SoftAP 本机管理与配网页面
 │   └── main/                     # 主状态机、NVS 密钥存储、HTTPS 同步客户端及 server_public_key.h.example
 ├── docs/                         # 生产部署与真机验收文档
@@ -93,7 +93,15 @@ bash firmware/build-docker.sh ./data
 
 编译产物位于 `firmware/build/esp32_photo_frame.bin`。
 
-### 3. 更多文档
+### 3. 远程固件升级 (OTA)
+
+完成一次含回滚支持的 USB 烧录（`v0.3.0+`，已启用 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`）后，后续升级无需拆壳插线：
+
+1. 修改固件代码并递增 `firmware/main/sync_client.h` 中的 `kFirmwareVersion`（如 `0.3.1`），执行编译生成 `firmware/build/esp32_photo_frame.bin`。
+2. 登录 Web 控制台，在底部 **「固件远程升级 (OTA)」** 卡片上传 `.bin`、填写对应版本号，勾选全量推送或在单机配置下拉框指定目标版本（服务端自动校验 `0xE9` 镜像头与 3 MB 槽位上限并用 P-256 私钥签发清单）。
+3. 设备下次定时唤醒（或短按 `KEY` 唤醒）时，先用内置公钥验签并流式写入备用 OTA 分区（未插 USB 且电量 `< 25%` 时自动延迟），核对字节数与 SHA-256 无误后重启；新固件首次连通服务端同步即确认有效，若异常无法联网则由 Bootloader 自动回滚至上一正常槽位。
+
+### 4. 更多文档
 
 - **Linux + 1Panel HTTPS 反向代理生产部署**：[docs/deployment-1panel.md](docs/deployment-1panel.md)
 - **Rev2.0 烧录步骤、SoftAP 配对与低功耗验收细节**：[docs/acceptance-guide.md](docs/acceptance-guide.md)

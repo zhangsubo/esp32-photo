@@ -58,7 +58,7 @@ bash scripts/verify_all.sh
     -v /opt/esp32-photo/data:/data \
     esp32-photo-server:latest
   ```
-  1Panel 网站配置反向代理至 `http://127.0.0.1:8765`，开启 Let's Encrypt HTTPS 并配置 `client_max_body_size 25m;`、`proxy_buffering off;` 与 `proxy_read_timeout 180s;`（保障 OTA 固件流式下载不超时）。确认公网 `https://你的域名/healthz` 返回 `{"status":"ok","server_time":...}`。
+  1Panel 网站配置反向代理至 `http://127.0.0.1:8765`，开启 Let's Encrypt HTTPS 并配置 `client_max_body_size 25m;`、`proxy_buffering off;` 与 `proxy_read_timeout 600s;`（保障 OTA 固件流式下载不超时）。确认公网 `https://你的域名/healthz` 返回 `{"status":"ok","server_time":...}`。
 
 ---
 

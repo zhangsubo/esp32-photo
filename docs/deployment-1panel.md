@@ -110,7 +110,7 @@ sudo -u espphoto /opt/esp32-photo/bin/esp32-photo-server \
 3. 启用 **HTTPS**（在 1Panel 申请并开启 Let's Encrypt 自动续签；注意 ESP32 固件端内置 Mozilla 根证书束，确保证书链完整）。
 4. 打开该站点的 **配置文件（Nginx/OpenResty 配置）**，检查或补充以下设置：
    - 允许手机上传高清原图：`client_max_body_size 25m;`
-   - 关闭代理缓冲并保留真实头信息：
+   - 关闭代理缓冲、延长读取超时（保障慢速 Wi-Fi 下 OTA 固件流式下载不超时）并保留真实头信息：
 
 ```nginx
 location / {
@@ -123,7 +123,7 @@ location / {
 
     client_max_body_size 25m;
     proxy_buffering off;
-    proxy_read_timeout 60s;
+    proxy_read_timeout 600s;
 }
 ```
 
@@ -137,4 +137,5 @@ location / {
 - `server-sign.pem`：一旦丢失或轮换，所有已烧录旧公钥的固件均无法通过验签，必须重新编译烧录固件或通过 USB 恢复。
 - `calendar.sqlite3`：包含已登记设备公钥、远程覆写配置版本、相册索引、待办与纪念日。
 - `photos/` 与 `thumbs/`：已上传的原图与缩略图文件。
+- `firmwares/`：已上传并签名的远程 OTA 固件镜像。
 - `admin-token.txt`：服务端管理台令牌。
