@@ -84,10 +84,7 @@ void sync_rtc_clock(int64_t server_time) {
     }
 }
 
-bool ensure_valid_clock(const std::string& server_url) {
-    if (std::time(nullptr) >= 1700000000LL) {
-        return true;
-    }
+bool fetch_clock_from_healthz(const std::string& server_url) {
     const std::string url = server_url + "/healthz";
     for (int attempt = 0; attempt < 2; ++attempt) {
         ResponseCollect col;
@@ -112,7 +109,14 @@ bool ensure_valid_clock(const std::string& server_url) {
     return false;
 }
 
-int signed_http_request(
+bool ensure_valid_clock(const std::string& server_url) {
+    if (std::time(nullptr) >= 1700000000LL) {
+        return true;
+    }
+    return fetch_clock_from_healthz(server_url);
+}
+
+int signed_http_request_once(
     const DeviceIdentity& identity,
     const std::string& server_url,
     esp_http_client_method_t method,
@@ -120,10 +124,7 @@ int signed_http_request(
     const std::string& path_and_query,
     const std::string& body_json,
     ResponseCollect& out_col) {
-    if (!ensure_valid_clock(server_url)) {
-        ESP_LOGW(TAG, "Failed to bootstrap RTC clock from /healthz");
-        return -1;
-    }
+    out_col = ResponseCollect{};
 
     uint8_t nonce_bytes[16] = {};
     frame_proto::crypto::random_bytes(nonce_bytes, sizeof(nonce_bytes));
@@ -172,6 +173,35 @@ int signed_http_request(
     const int status = (err == ESP_OK) ? esp_http_client_get_status_code(client) : -1;
     esp_http_client_cleanup(client);
     sync_rtc_clock(out_col.server_time);
+    return status;
+}
+
+int signed_http_request(
+    const DeviceIdentity& identity,
+    const std::string& server_url,
+    esp_http_client_method_t method,
+    const char* method_str,
+    const std::string& path_and_query,
+    const std::string& body_json,
+    ResponseCollect& out_col) {
+    if (!ensure_valid_clock(server_url)) {
+        ESP_LOGW(TAG, "Failed to bootstrap RTC clock from /healthz");
+        return -1;
+    }
+
+    int status = signed_http_request_once(
+        identity, server_url, method, method_str, path_and_query, body_json, out_col);
+    if (status == 401) {
+        bool resynced = (out_col.server_time > 1700000000LL);
+        if (!resynced) {
+            resynced = fetch_clock_from_healthz(server_url);
+        }
+        if (resynced) {
+            ESP_LOGW(TAG, "HTTP 401 on %s; clock resynced, retrying once", path_and_query.c_str());
+            status = signed_http_request_once(
+                identity, server_url, method, method_str, path_and_query, body_json, out_col);
+        }
+    }
     return status;
 }
 

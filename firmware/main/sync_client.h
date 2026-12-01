@@ -8,7 +8,7 @@
 
 namespace app {
 
-constexpr char kFirmwareVersion[] = "0.3.0";
+constexpr char kFirmwareVersion[] = "0.3.1";
 
 struct SyncRequestTelemetry {
     std::string displayed_sha256;

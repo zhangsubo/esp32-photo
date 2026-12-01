@@ -301,7 +301,6 @@ extern "C" void app_main(void) {
         if (sta.init()) {
             const size_t slot = frame_proto::wifi::connect_best_slot(wifi_list.size(), sta);
             if (slot < wifi_list.size()) {
-                rtc_wifi_fail_streak = 0;
                 ESP_LOGI(TAG, "Wi-Fi connected slot=%u rssi=%d -> syncing %s",
                     unsigned(slot), sta.rssi(), effective_cfg.server_url.c_str());
 
@@ -323,6 +322,7 @@ extern "C" void app_main(void) {
                     identity, effective_cfg.server_url, ESP_PHOTO_SERVER_SIGN_PUBKEY, tel);
 
                 if (sync_res.ok) {
+                    rtc_wifi_fail_streak = 0;
                     mark_running_firmware_valid_if_pending();
                     sleep_seconds = sync_res.sleep_seconds;
                     ESP_LOGI(TAG, "Sync ok=1 has_new_frame=%d ota=%s srv_rev=%llu sleep=%llu",

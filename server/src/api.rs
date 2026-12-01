@@ -184,6 +184,11 @@ async fn security_headers(
     if let Ok(val) = HeaderValue::from_str(&csp) {
         h.insert(header::CONTENT_SECURITY_POLICY, val);
     }
+    if !h.contains_key("x-server-time") {
+        if let Ok(val) = HeaderValue::from_str(&Utc::now().timestamp().to_string()) {
+            h.insert("X-Server-Time", val);
+        }
+    }
     resp
 }
 
@@ -227,7 +232,15 @@ fn authenticate_device(
         .map_err(|_| ApiError::unauthorized("X-Timestamp 格式无效"))?;
 
     let now_ts = Utc::now().timestamp();
-    if (now_ts - ts).abs() > ALLOWED_CLOCK_SKEW_SECS {
+    let skew_secs = now_ts - ts;
+    if skew_secs.abs() > ALLOWED_CLOCK_SKEW_SECS {
+        warn!(
+            device = %device_id,
+            device_ts = ts,
+            server_ts = now_ts,
+            skew_secs,
+            "device request rejected: timestamp skew exceeded"
+        );
         return Err(ApiError::unauthorized("设备时间戳偏差过大"));
     }
 
